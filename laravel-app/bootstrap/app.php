@@ -38,7 +38,13 @@ return Application::configure(basePath: dirname(__DIR__))
             }
         }
 
-        $middleware->redirectUsersTo('/');
+        $middleware->redirectUsersTo(function () {
+            $user = auth()->user();
+            if ($user && ($user->isSuperAdmin() || $user->isAdmin())) {
+                return route('admin.dashboard');
+            }
+            return route('practice-quizzes.index');
+        });
     })
     ->withExceptions(function (Exceptions $exceptions) {
         //

@@ -101,7 +101,11 @@ class OtpVerificationController extends Controller
         Auth::login($user);
         $request->session()->regenerate();
 
-        return redirect()->route('home');
+        if ($user->isSuperAdmin() || $user->isAdmin()) {
+            return redirect()->intended(route('admin.dashboard'));
+        }
+
+        return redirect()->intended(route('practice-quizzes.index'));
     }
 
     // ── Resend OTP ──────────────────────────────────────────────────────────

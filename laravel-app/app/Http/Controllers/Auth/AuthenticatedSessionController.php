@@ -41,7 +41,7 @@ class AuthenticatedSessionController extends Controller
             return redirect()->route('practice-quizzes.index');
         }
 
-        return redirect()->route('home');
+        return redirect()->route('practice-quizzes.index');
     }
 
     public function destroy(Request $request): RedirectResponse
