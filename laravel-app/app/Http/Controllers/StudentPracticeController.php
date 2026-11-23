@@ -7,6 +7,7 @@ use App\Models\QuestionBank;
 use App\Models\QuestionOption;
 use App\Models\UserPracticeSession;
 use App\Models\UserSeenQuestion;
+use App\Services\FreeSamplePoolService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -163,41 +164,69 @@ class StudentPracticeController extends Controller
             $requestedCount = $totalAvailable;
         }
 
-        // Resolve the user's input to the actual course name or topic stored in the DB.
-        // This handles matching by Course Name/Code OR by Topic name (with fuzzy OR-matching).
-        $resolvedTopic = null;
-        $matchedCourseIds = [];
-        if ($request->filled('topic')) {
-            $userTopic = trim((string) $request->input('topic'));
+        $questionTypeParam = $request->input('question_type', 'all');
 
-            // 1. Check if userTopic matches a Course (name or code)
-            $matchedCourses = Course::query()
-                ->where('name', 'like', '%' . $userTopic . '%')
-                ->orWhere('code', 'like', '%' . $userTopic . '%')
-                ->get(['id', 'name', 'code']);
+        // Determine whether user is on the Free Token Tier:
+        // Users who have not purchased tokens (tokens <= 0) and are spending free questions
+        // are restricted to the fixed 20 sample questions pool (10 MCQs, 5 Theory, 5 Fill-in).
+        // This prevents students from creating multiple accounts to farm course-specific questions.
+        // Once a student buys tokens (tokens > 0), they unlock full access to all courses, topics,
+        // past papers, and dynamic AI shortfall generation.
+        $isFreeTier = ($tokensAvailable <= 0);
 
-            if ($matchedCourses->isNotEmpty()) {
-                $matchedCourseIds = $matchedCourses->pluck('id')->toArray();
-                $resolvedTopic = $matchedCourses->first()->name;
+        if ($isFreeTier) {
+            /** @var \App\Services\FreeSamplePoolService $poolService */
+            $poolService = app(FreeSamplePoolService::class);
+            $fetchedQuestionsAll = $poolService->getSampleQuestions($questionTypeParam, $requestedCount);
+
+            if ($fetchedQuestionsAll->isEmpty()) {
+                $msg = "No free sample questions are currently available. Please try again or contact support.";
+                if ($request->wantsJson()) {
+                    return response()->json(['error' => $msg], 404);
+                }
+                return back()->with('error', $msg);
             }
 
-            // 2. Also check if userTopic matches a QuestionBank topic
-            $checkQuery = QuestionBank::where('is_active', true);
-            $this->applyTopicSearch($checkQuery, $userTopic, 'question_bank.topic');
-            $dbTopic = $checkQuery->value('topic');
-            if ($dbTopic) {
-                $resolvedTopic = $dbTopic;
-            } elseif (!$resolvedTopic) {
-                $resolvedTopic = QuestionBank::where('is_active', true)
-                    ->where('topic', 'like', '%' . $userTopic . '%')
-                    ->value('topic');
-            }
+            $topic = 'Assessiva Free Trial Practice';
+            $actualCount = $fetchedQuestionsAll->count();
+            $freeQuestionsUsed = min($actualCount, $freeAvailable);
+            $paidQuestionsCount = 0;
+        } else {
+            // Resolve the user's input to the actual course name or topic stored in the DB.
+            // This handles matching by Course Name/Code OR by Topic name (with fuzzy OR-matching).
+            $resolvedTopic = null;
+            $matchedCourseIds = [];
+            if ($request->filled('topic')) {
+                $userTopic = trim((string) $request->input('topic'));
 
-            // 3. Fallback: if no DB course or topic matched, retain user's input for dynamic AI generation
-            if (!$resolvedTopic) {
-                $resolvedTopic = $userTopic;
+                // 1. Check if userTopic matches a Course (name or code)
+                $matchedCourses = Course::query()
+                    ->where('name', 'like', '%' . $userTopic . '%')
+                    ->orWhere('code', 'like', '%' . $userTopic . '%')
+                    ->get(['id', 'name', 'code']);
+
+                if ($matchedCourses->isNotEmpty()) {
+                    $matchedCourseIds = $matchedCourses->pluck('id')->toArray();
+                    $resolvedTopic = $matchedCourses->first()->name;
+                }
+
+                // 2. Also check if userTopic matches a QuestionBank topic
+                $checkQuery = QuestionBank::where('is_active', true);
+                $this->applyTopicSearch($checkQuery, $userTopic, 'question_bank.topic');
+                $dbTopic = $checkQuery->value('topic');
+                if ($dbTopic) {
+                    $resolvedTopic = $dbTopic;
+                } elseif (!$resolvedTopic) {
+                    $resolvedTopic = QuestionBank::where('is_active', true)
+                        ->where('topic', 'like', '%' . $userTopic . '%')
+                        ->value('topic');
+                }
+
+                // 3. Fallback: if no DB course or topic matched, retain user's input for dynamic AI generation
+                if (!$resolvedTopic) {
+                    $resolvedTopic = $userTopic;
+                }
             }
-        }
 
         $questionTypeParam = $request->input('question_type', 'all');
         $types = [];
@@ -458,6 +487,7 @@ class StudentPracticeController extends Controller
         // Free questions are consumed first, then tokens (1 token per question)
         $freeQuestionsUsed = min($actualCount, $freeAvailable);
         $paidQuestionsCount = max(0, $actualCount - $freeQuestionsUsed);
+        }
 
         $session = null;
         $formattedQuestions = null;
@@ -511,10 +541,17 @@ class StudentPracticeController extends Controller
         }
 
         if ($request->wantsJson()) {
-            return response()->json([
+            $responseData = [
                 'practiceSession' => $session,
                 'questions' => $formattedQuestions,
-            ]);
+                'is_free_tier' => $isFreeTier,
+            ];
+
+            if ($isFreeTier) {
+                $responseData['free_sample_notice'] = 'You are currently practicing from the Assessiva 20-Question Free Trial Set. Top up tokens to unlock all specific course questions and past papers!';
+            }
+
+            return response()->json($responseData);
         }
 
         return redirect()->route('student.practice.take', $session->id);

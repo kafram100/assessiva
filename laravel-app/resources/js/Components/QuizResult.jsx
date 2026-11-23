@@ -103,6 +103,23 @@ export default function QuizResult({ practiceSession, questions, onReset }) {
                 })}
             </div>
 
+            {practiceSession?.topic === 'Assessiva Free Trial Practice' && (
+                <div className="mt-8 rounded-2xl border border-indigo-500/30 bg-gradient-to-r from-indigo-500/10 via-purple-500/10 to-indigo-500/10 p-6 text-center">
+                    <h3 className="text-lg font-bold text-theme-strong">Ready to Master Your Real Courses?</h3>
+                    <p className="mt-1 text-sm text-theme-dim max-w-xl mx-auto">
+                        You just completed questions from our free trial set. Top up tokens to unlock past questions, theory, and MCQs specific to your school courses!
+                    </p>
+                    <div className="mt-4">
+                        <a
+                            href="/student/wallet"
+                            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 hover:bg-indigo-700 transition"
+                        >
+                            Top Up Tokens Now &rarr;
+                        </a>
+                    </div>
+                </div>
+            )}
+
             {onReset && (
                 <div className="mt-12 text-center">
                     <button

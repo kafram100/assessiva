@@ -247,7 +247,8 @@ class StudentTokenUsageTest extends TestCase
         // Database has questions for Computer Fundamentals
         $this->createQuestions('Computer Fundamentals', 10);
 
-        $student = $this->createStudent(freeQuestions: 20, tokens: 0);
+        // Paid token user searches for course
+        $student = $this->createStudent(freeQuestions: 0, tokens: 10);
 
         // Student types a non-existent course 'Science'
         $response = $this->actingAs($student)
@@ -262,8 +263,8 @@ class StudentTokenUsageTest extends TestCase
 
         // Verify tokens and free questions were NOT deducted
         $student->refresh();
-        $this->assertEquals(20, $student->free_questions_remaining);
-        $this->assertEquals(0, $student->tokens);
+        $this->assertEquals(0, $student->free_questions_remaining);
+        $this->assertEquals(10, $student->tokens);
     }
 
     public function test_user_typing_existing_course_returns_only_questions_for_that_course(): void
@@ -271,7 +272,8 @@ class StudentTokenUsageTest extends TestCase
         $this->createQuestions('Database Systems', 8);
         $this->createQuestions('Operating Systems', 8);
 
-        $student = $this->createStudent(freeQuestions: 20, tokens: 0);
+        // Paid token user
+        $student = $this->createStudent(freeQuestions: 0, tokens: 10);
 
         $response = $this->actingAs($student)
             ->postJson(route('student.practice.generate'), [
@@ -328,7 +330,8 @@ class StudentTokenUsageTest extends TestCase
             ]);
         }
 
-        $student = $this->createStudent(freeQuestions: 15, tokens: 0);
+        // Paid token user
+        $student = $this->createStudent(freeQuestions: 0, tokens: 15);
 
         $response = $this->actingAs($student)
             ->postJson(route('student.practice.generate'), [
@@ -341,6 +344,87 @@ class StudentTokenUsageTest extends TestCase
         $questions = $response->json('questions');
         $this->assertCount(5, $questions);
         $this->assertNotNull($response->json('practiceSession'));
+    }
+
+    public function test_free_tier_user_gets_fixed_20_questions_pool_regardless_of_topic_and_cannot_farm_course_questions(): void
+    {
+        // Student A registers with 20 free questions and 0 tokens
+        $studentA = $this->createStudent(freeQuestions: 20, tokens: 0);
+
+        // Student A asks for questions in 'Advanced Organic Chemistry'
+        $responseA = $this->actingAs($studentA)
+            ->postJson(route('student.practice.generate'), [
+                'topic' => 'Advanced Organic Chemistry',
+                'question_type' => 'all',
+                'count' => 20,
+            ]);
+
+        $responseA->assertStatus(200);
+        $this->assertTrue($responseA->json('is_free_tier'));
+        $this->assertNotNull($responseA->json('free_sample_notice'));
+        $questionsA = $responseA->json('questions');
+        $this->assertCount(20, $questionsA);
+
+        $idsA = collect($questionsA)->pluck('id')->sort()->values()->all();
+
+        // Student B registers with another email (trying to game the free questions)
+        $studentB = $this->createStudent(freeQuestions: 20, tokens: 0);
+
+        // Student B asks for questions in 'Microbiology 201'
+        $responseB = $this->actingAs($studentB)
+            ->postJson(route('student.practice.generate'), [
+                'topic' => 'Microbiology 201',
+                'question_type' => 'all',
+                'count' => 20,
+            ]);
+
+        $responseB->assertStatus(200);
+        $questionsB = $responseB->json('questions');
+        $idsB = collect($questionsB)->pluck('id')->sort()->values()->all();
+
+        // Both accounts receive the exact same 20 sample questions!
+        $this->assertEquals($idsA, $idsB);
+    }
+
+    public function test_free_tier_user_can_filter_by_mcq_theory_or_fill_in_within_sample_pool(): void
+    {
+        $student = $this->createStudent(freeQuestions: 20, tokens: 0);
+
+        // MCQs only
+        $resMcq = $this->actingAs($student)
+            ->postJson(route('student.practice.generate'), [
+                'topic' => 'Any Topic',
+                'question_type' => 'mcqs',
+                'count' => 5,
+            ]);
+        $resMcq->assertStatus(200);
+        foreach ($resMcq->json('questions') as $q) {
+            $this->assertEquals('mcq', $q['q_type']);
+        }
+
+        // Theory only
+        $resTheory = $this->actingAs($student)
+            ->postJson(route('student.practice.generate'), [
+                'topic' => 'Any Topic',
+                'question_type' => 'theory',
+                'count' => 5,
+            ]);
+        $resTheory->assertStatus(200);
+        foreach ($resTheory->json('questions') as $q) {
+            $this->assertContains($q['q_type'], ['theory', 'short_answer']);
+        }
+
+        // Fill-in only
+        $resFillIn = $this->actingAs($student)
+            ->postJson(route('student.practice.generate'), [
+                'topic' => 'Any Topic',
+                'question_type' => 'fill_in',
+                'count' => 5,
+            ]);
+        $resFillIn->assertStatus(200);
+        foreach ($resFillIn->json('questions') as $q) {
+            $this->assertEquals('fill_in', $q['q_type']);
+        }
     }
 }
 

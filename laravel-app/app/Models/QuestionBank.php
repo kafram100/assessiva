@@ -31,6 +31,7 @@ class QuestionBank extends Model
         'suggested_marks',
         'generated_by_ai',
         'is_active',
+        'is_free_sample',
         'ai_confidence',
         'source_reference',
         'created_by',
@@ -44,8 +45,14 @@ class QuestionBank extends Model
         return [
             'generated_by_ai' => 'boolean',
             'is_active' => 'boolean',
+            'is_free_sample' => 'boolean',
             'ai_confidence' => 'decimal:2',
         ];
+    }
+
+    public function scopeFreeSample(Builder $query): Builder
+    {
+        return $query->where('is_free_sample', true);
     }
 
     public function lecturer(): BelongsTo

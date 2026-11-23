@@ -109,6 +109,7 @@ export default function Index({
     const [questions, setQuestions] = useState(null);
     const [quizResult, setQuizResult] = useState(null);
     const [errorMessage, setErrorMessage] = useState(null);
+    const [sampleTierNotice, setSampleTierNotice] = useState(null);
 
     const extraQuery = useMemo(
         () => ({
@@ -151,6 +152,7 @@ export default function Index({
         }
         setIsGenerating(true);
         setErrorMessage(null);
+        setSampleTierNotice(null);
         setQuizResult(null);
         setPracticeSession(null);
         setQuestions(null);
@@ -161,6 +163,9 @@ export default function Index({
             if (response.data.practiceSession && response.data.questions) {
                 setPracticeSession(response.data.practiceSession);
                 setQuestions(response.data.questions);
+                if (response.data.is_free_tier && response.data.free_sample_notice) {
+                    setSampleTierNotice(response.data.free_sample_notice);
+                }
                 // Reload the auth prop to instantly update the token balance display
                 router.reload({ only: ['auth'] });
             }
@@ -233,6 +238,21 @@ export default function Index({
                                 )}
                             </div>
                         </div>
+
+                        {tokensAvailable === 0 && freeAvailable > 0 && (
+                            <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3 text-xs text-indigo-700 dark:text-indigo-300">
+                                <div className="flex items-center gap-2">
+                                    <span className="font-bold uppercase tracking-wider text-[10px] bg-indigo-600 text-white rounded px-1.5 py-0.5 shrink-0">Free Trial</span>
+                                    <span>Includes 20 fixed sample questions (10 MCQs, 5 Theory, 5 Fill-in).</span>
+                                </div>
+                                <Link
+                                    href={route('student.wallet')}
+                                    className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300 shrink-0"
+                                >
+                                    Top up to unlock all course past questions &rarr;
+                                </Link>
+                            </div>
+                        )}
 
                         {errorMessage && (
                             <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-600 dark:text-rose-400">
@@ -321,6 +341,20 @@ export default function Index({
                         {/* Inline Quiz Player / Result */}
                         {questions && !quizResult && (
                             <div className="mt-8 border-t border-theme-line pt-8">
+                                {sampleTierNotice && (
+                                    <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-3.5 text-xs text-indigo-700 dark:text-indigo-300">
+                                        <div className="flex items-center gap-2">
+                                            <span className="font-bold uppercase tracking-wider text-[10px] bg-indigo-600 text-white rounded px-1.5 py-0.5 shrink-0">Free Trial</span>
+                                            <span>{sampleTierNotice}</span>
+                                        </div>
+                                        <Link
+                                            href={route('student.wallet')}
+                                            className="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-3 py-1 font-semibold text-white hover:bg-indigo-700 shrink-0"
+                                        >
+                                            Top Up Tokens
+                                        </Link>
+                                    </div>
+                                )}
                                 <QuizPlayer 
                                     practiceSession={practiceSession} 
                                     questions={questions} 
