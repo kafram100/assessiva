@@ -636,8 +636,10 @@ class AdminController extends Controller
         $settings = [
             'active_payment_gateway' => AppSetting::getValue('active_payment_gateway', 'paystack'),
             'token_price_per_question' => AppSetting::getValue('token_price_per_question', '1'),
-            'paystack_public_key' => AppSetting::getValue('paystack_public_key', ''),
-            'paystack_secret_configured' => filled(AppSetting::getValue('paystack_secret_key')),
+            'paystack_public_key' => filled(config('services.paystack.public_key')) ? '' : (AppSetting::getValue('paystack_public_key', '') ?? ''),
+            'paystack_public_configured' => filled(AppSetting::getPaystackPublicKey()),
+            'paystack_secret_configured' => filled(AppSetting::getPaystackSecretKey()),
+            'paystack_env_configured' => filled(config('services.paystack.secret_key')),
         ];
 
         return Inertia::render('Admin/BillingSettings', [
@@ -657,7 +659,7 @@ class AdminController extends Controller
         $paystackSecretKey = $data['paystack_secret_key'] ?? null;
         if ($data['active_payment_gateway'] === 'paystack'
             && blank($paystackSecretKey)
-            && blank(AppSetting::getValue('paystack_secret_key'))) {
+            && blank(AppSetting::getPaystackSecretKey())) {
             throw ValidationException::withMessages([
                 'paystack_secret_key' => 'Add a Paystack secret key before activating Paystack.',
             ]);

@@ -59,9 +59,14 @@ export default function BillingSettings({ settings }) {
 
                     <div className="rounded-2xl border border-theme-line bg-theme-elevated p-6">
                         <h2 className="text-lg font-semibold text-theme-strong mb-4">Paystack Config</h2>
+                        {settings.paystack_env_configured && (
+                            <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-400">
+                                Paystack API keys are loaded securely from your server <code>.env</code> file (not stored in the database).
+                            </div>
+                        )}
                         <p className="mb-4 text-sm text-theme-dim">
                             {settings.paystack_secret_configured
-                                ? 'A secret key is stored. Leave the secret field blank to keep it, or enter a replacement.'
+                                ? 'A secret key is configured (encrypted at rest if saved via UI). Leave the secret field blank to keep it, or enter a replacement.'
                                 : 'Add your Paystack secret key to enable payments.'}
                         </p>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

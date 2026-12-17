@@ -47,4 +47,9 @@ return [
         'sync_max_execution' => env('AI_GENERATION_SYNC_MAX_EXECUTION', 600),
     ],
 
+    'paystack' => [
+        'public_key' => env('PAYSTACK_PUBLIC_KEY'),
+        'secret_key' => env('PAYSTACK_SECRET_KEY'),
+    ],
+
 ];

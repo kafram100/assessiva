@@ -44,6 +44,24 @@ class BillingSettingsTest extends TestCase
 
         $this->assertSame('sk_test_private', AppSetting::getValue('paystack_secret_key'));
         $this->assertSame('pk_test_public', AppSetting::getValue('paystack_public_key'));
+
+        // Raw database values must be encrypted, never plaintext
+        $rawSecret = \Illuminate\Support\Facades\DB::table('app_settings')->where('key', 'paystack_secret_key')->value('value');
+        $rawPublic = \Illuminate\Support\Facades\DB::table('app_settings')->where('key', 'paystack_public_key')->value('value');
+        $this->assertNotSame('sk_test_private', $rawSecret);
+        $this->assertNotSame('pk_test_public', $rawPublic);
+        $this->assertStringNotContainsString('sk_test_private', (string) $rawSecret);
+        $this->assertStringNotContainsString('pk_test_public', (string) $rawPublic);
+    }
+
+    public function test_env_paystack_keys_take_precedence_over_database(): void
+    {
+        config()->set('services.paystack.secret_key', 'sk_live_from_env');
+        config()->set('services.paystack.public_key', 'pk_live_from_env');
+        AppSetting::setValue('paystack_secret_key', 'sk_test_from_db');
+
+        $this->assertSame('sk_live_from_env', AppSetting::getPaystackSecretKey());
+        $this->assertSame('pk_live_from_env', AppSetting::getPaystackPublicKey());
     }
 
     public function test_moolre_cannot_be_selected_while_integration_is_deferred(): void

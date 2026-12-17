@@ -133,7 +133,7 @@ class StudentController extends Controller
         $callbackUrl = route('student.wallet.topup.callback');
 
         if ($gateway === 'paystack') {
-            $secretKey = AppSetting::getValue('paystack_secret_key');
+            $secretKey = AppSetting::getPaystackSecretKey();
             
             // Add a hidden 2% charge
             $chargeableAmount = $amount * 1.02;
@@ -196,7 +196,7 @@ class StudentController extends Controller
         $gateway = $transaction->gateway;
 
         if ($gateway === 'paystack') {
-            $secretKey = AppSetting::getValue('paystack_secret_key');
+            $secretKey = AppSetting::getPaystackSecretKey();
             
             $httpRequest = Http::withToken($secretKey);
             if (app()->environment('local')) {
@@ -258,7 +258,7 @@ class StudentController extends Controller
             return back()->with('error', 'There are no pending Paystack payments to verify.');
         }
 
-        $secretKey = AppSetting::getValue('paystack_secret_key');
+        $secretKey = AppSetting::getPaystackSecretKey();
         $tokenPrice = (float) AppSetting::getValue('token_price_per_question', '1');
 
         foreach ($paystackTransactions as $transaction) {
@@ -309,10 +309,7 @@ class StudentController extends Controller
 
     public function paystackWebhook(Request $request)
     {
-        $secretKey = AppSetting::getValue('paystack_secret_key');
-        if (blank($secretKey)) {
-            $secretKey = config('services.paystack.secret_key') ?: env('PAYSTACK_SECRET_KEY');
-        }
+        $secretKey = AppSetting::getPaystackSecretKey();
         if (blank($secretKey)) {
             return response()->json(['error' => 'Not configured'], 400);
         }
