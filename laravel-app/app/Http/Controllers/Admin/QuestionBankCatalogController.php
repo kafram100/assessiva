@@ -3,11 +3,16 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\CourseTopic;
 use App\Models\QuestionBank;
 use App\Models\User;
 use App\Models\Course;
+use App\Services\AiQuestionGenerationService;
+use App\Services\DocumentTextExtractorService;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -85,7 +90,9 @@ class QuestionBankCatalogController extends Controller
             'topicOptions' => $topicOptions,
             'filters' => $request->only(['search', 'course_id', 'is_active', 'question_type']),
             'scope' => 'admin',
-            'courses' => \App\Models\Course::query()->orderBy('code')->get(['id', 'code', 'name']),
+            'courses' => \App\Models\Course::with('topics:id,course_id,name,sort_order')
+                ->orderBy('code')
+                ->get(['id', 'code', 'name']),
         ]);
     }
 
@@ -126,7 +133,8 @@ class QuestionBankCatalogController extends Controller
     public function importForm(Request $request): Response
     {
         $courses = \App\Models\Course::query()
-            ->select('id', 'code', 'name')
+            ->with('topics:id,course_id,name,sort_order')
+            ->select('id', 'code', 'name', 'outline_text')
             ->orderBy('name')
             ->get();
 
@@ -274,7 +282,8 @@ class QuestionBankCatalogController extends Controller
     public function aiGenerateForm(Request $request): Response
     {
         $courses = \App\Models\Course::query()
-            ->select('id', 'code', 'name')
+            ->with('topics:id,course_id,name,sort_order')
+            ->select('id', 'code', 'name', 'outline_text')
             ->orderBy('name')
             ->get();
 
@@ -446,6 +455,7 @@ class QuestionBankCatalogController extends Controller
         $question->load('options', 'course');
         
         $courses = Course::query()
+            ->with('topics:id,course_id,name,sort_order')
             ->orderBy('code')
             ->get(['id', 'code', 'name']);
 
@@ -474,9 +484,28 @@ class QuestionBankCatalogController extends Controller
             'options.*.is_correct' => 'boolean',
         ]);
 
+        $topicName = isset($validated['topic']) ? trim((string) $validated['topic']) : null;
+        $topicId = null;
+        if ($topicName !== null && $topicName !== '') {
+            $courseObj = Course::find($validated['course_id']);
+            if ($courseObj) {
+                $topicModel = $courseObj->topics()->whereRaw('LOWER(name) = ?', [mb_strtolower($topicName)])->first();
+                if (! $topicModel) {
+                    $topicModel = CourseTopic::create([
+                        'course_id' => $courseObj->id,
+                        'name' => $topicName,
+                        'sort_order' => ($courseObj->topics()->max('sort_order') ?? -1) + 1,
+                    ]);
+                }
+                $topicId = $topicModel->id;
+                $topicName = $topicModel->name;
+            }
+        }
+
         $question->update([
             'course_id' => $validated['course_id'],
-            'topic' => $validated['topic'] ?? null,
+            'topic_id' => $topicId,
+            'topic' => $topicName,
             'level' => $validated['level'] ?? null,
             'question_text' => $validated['question_text'],
             'question_type' => $validated['question_type'],
@@ -508,5 +537,609 @@ class QuestionBankCatalogController extends Controller
         $question->update(['is_active' => false]);
 
         return back()->with('success', 'Question archived successfully.');
+    }
+
+    public function bulkDestroy(Request $request)
+    {
+        $validated = $request->validate([
+            'ids' => ['required', 'array', 'min:1'],
+            'ids.*' => ['required', 'integer', 'exists:question_bank,id'],
+        ]);
+
+        $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
+        $deletedCount = QuestionBank::whereIn('id', $ids)->delete();
+
+        return back()->with('success', "{$deletedCount} question(s) deleted permanently.");
+    }
+
+    public function courseTopics(Course $course): JsonResponse
+    {
+        $topics = $course->topics()
+            ->orderBy('sort_order')
+            ->orderBy('name')
+            ->get(['id', 'course_id', 'name', 'sort_order']);
+
+        return response()->json([
+            'course' => $course->only(['id', 'code', 'name']),
+            'has_outline' => ! empty($course->outline_text),
+            'topics' => $topics,
+        ]);
+    }
+
+    public function extractCourseTopics(
+        Request $request,
+        DocumentTextExtractorService $extractor,
+        AiQuestionGenerationService $aiService
+    ): JsonResponse {
+        $request->validate([
+            'course_name' => ['required', 'string', 'max:255'],
+            'outline_text' => ['nullable', 'string', 'max:200000'],
+            'outline_file' => ['nullable', 'file', 'mimes:pdf,docx,doc,txt', 'max:8192'],
+        ]);
+
+        $course = $this->findOrCreateCourse($request->input('course_name'), $request->user());
+
+        $outlineText = trim((string) ($request->input('outline_text') ?? ''));
+        if ($request->hasFile('outline_file')) {
+            try {
+                $outlineText = $extractor->extractText($request->file('outline_file'));
+            } catch (\RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
+        }
+
+        if ($outlineText === '') {
+            return response()->json(['error' => 'Please paste the course outline or upload a PDF/Word/TXT outline file.'], 422);
+        }
+
+        $result = $aiService->extractTopicsFromOutline($outlineText, $course->name);
+        if (! empty($result['error'])) {
+            return response()->json(['error' => $result['error']], 422);
+        }
+
+        $course->update(['outline_text' => $outlineText]);
+
+        return response()->json([
+            'course' => $course->only(['id', 'code', 'name']),
+            'topics' => $result['topics'],
+        ]);
+    }
+
+    public function saveCourseTopics(Request $request, Course $course): JsonResponse
+    {
+        $validated = $request->validate([
+            'topics' => ['required', 'array', 'min:1'],
+            'topics.*' => ['required', 'string', 'max:150'],
+        ]);
+
+        $savedTopics = $this->syncCourseTopics($course, $validated['topics']);
+
+        return response()->json([
+            'course' => $course->only(['id', 'code', 'name']),
+            'topics' => $savedTopics,
+        ]);
+    }
+
+    public function importPreview(
+        Request $request,
+        DocumentTextExtractorService $extractor,
+        AiQuestionGenerationService $aiService
+    ): JsonResponse {
+        $request->validate([
+            'course_name' => ['required', 'string', 'max:255'],
+            'level' => ['required', 'string', 'max:50'],
+            'topic_mode' => ['nullable', 'in:auto,single'],
+            'topic' => ['nullable', 'string', 'max:150'],
+            'questions_file' => ['required', 'file', 'mimes:csv,txt,pdf,docx,doc', 'max:10240'],
+        ]);
+
+        $course = $this->findOrCreateCourse($request->input('course_name'), $request->user());
+        $file = $request->file('questions_file');
+        $ext = strtolower((string) $file->getClientOriginalExtension());
+
+        try {
+            if ($ext === 'csv') {
+                $parsed = $extractor->parseCsvQuestions($file->getRealPath());
+            } else {
+                $rawText = $extractor->extractText($file);
+                if ($ext === 'txt' && $this->looksLikeCsv($rawText)) {
+                    $parsed = $extractor->parseCsvQuestions($file->getRealPath());
+                } else {
+                    $aiParsed = $aiService->parseQuestionsFromDocumentText($rawText, $course->name);
+                    if (! empty($aiParsed['error'])) {
+                        return response()->json(['error' => $aiParsed['error']], 422);
+                    }
+                    $parsed = $aiParsed['questions'];
+                }
+            }
+        } catch (\RuntimeException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        if ($parsed === []) {
+            return response()->json(['error' => 'No valid questions were found in the uploaded file.'], 422);
+        }
+
+        // Deduplicate against existing questions in this course
+        $existingTexts = QuestionBank::where('course_id', $course->id)
+            ->pluck('question_text')
+            ->map(fn ($t) => mb_strtolower(trim((string) $t)))
+            ->flip()
+            ->all();
+
+        $uniqueParsed = [];
+        $skippedDuplicates = 0;
+        foreach ($parsed as $q) {
+            $key = mb_strtolower(trim((string) ($q['question_text'] ?? '')));
+            if ($key === '') {
+                continue;
+            }
+            if (isset($existingTexts[$key])) {
+                $skippedDuplicates++;
+                continue;
+            }
+            $existingTexts[$key] = true;
+            $uniqueParsed[] = $q;
+        }
+
+        if ($uniqueParsed === []) {
+            return response()->json([
+                'error' => "All {$skippedDuplicates} question(s) in this file already exist in {$course->name}.",
+            ], 422);
+        }
+
+        $topicMode = $request->input('topic_mode', 'auto');
+        $savedTopics = $course->topics()->pluck('name')->all();
+        $proposedNewTopics = [];
+
+        if ($topicMode === 'single' && $request->filled('topic')) {
+            $singleTopic = trim((string) $request->input('topic'));
+            if (! in_array($singleTopic, $savedTopics, true)) {
+                $proposedNewTopics[] = $singleTopic;
+            }
+            $availableTopics = array_values(array_unique(array_merge($savedTopics, [$singleTopic])));
+            $previewQuestions = array_map(function ($q) use ($singleTopic) {
+                return array_merge($q, [
+                    'topic' => $singleTopic,
+                    'confidence' => 1.0,
+                    'low_confidence' => false,
+                    'skip' => false,
+                ]);
+            }, $uniqueParsed);
+        } else {
+            // Auto-classify using saved topics, or propose topics from questions if course has none yet
+            if ($savedTopics === []) {
+                $qTexts = array_map(fn ($q) => (string) ($q['question_text'] ?? ''), $uniqueParsed);
+                $proposed = $aiService->proposeTopicsFromQuestions($qTexts, $course->name);
+                if (! empty($proposed['topics'])) {
+                    $proposedNewTopics = $proposed['topics'];
+                }
+                $availableTopics = $proposedNewTopics;
+            } else {
+                $availableTopics = $savedTopics;
+            }
+
+            $classified = $availableTopics !== []
+                ? $aiService->classifyQuestionsIntoTopics($uniqueParsed, $availableTopics, $course->name)
+                : [];
+
+            $previewQuestions = [];
+            foreach ($uniqueParsed as $idx => $q) {
+                $cls = $classified[$idx] ?? ['topic' => null, 'confidence' => 0.0];
+                $conf = (float) ($cls['confidence'] ?? 0.0);
+                $assignedTopic = $cls['topic'] ?? null;
+                $previewQuestions[] = array_merge($q, [
+                    'topic' => $assignedTopic,
+                    'confidence' => round($conf, 2),
+                    'low_confidence' => $assignedTopic === null || $conf < 0.6,
+                    'skip' => false,
+                ]);
+            }
+        }
+
+        return response()->json([
+            'course' => $course->only(['id', 'code', 'name']),
+            'saved_topics' => $savedTopics,
+            'proposed_new_topics' => $proposedNewTopics,
+            'available_topics' => $availableTopics,
+            'skipped_duplicates' => $skippedDuplicates,
+            'questions' => $previewQuestions,
+        ]);
+    }
+
+    public function importCommit(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'course_id' => ['required', 'integer', 'exists:courses,id'],
+            'level' => ['required', 'string', 'max:50'],
+            'topics' => ['nullable', 'array'],
+            'topics.*' => ['required', 'string', 'max:150'],
+            'questions' => ['required', 'array', 'min:1'],
+        ]);
+
+        $course = Course::findOrFail($validated['course_id']);
+        $user = $request->user();
+
+        $activeQuestions = array_values(array_filter(
+            $validated['questions'],
+            fn ($q) => is_array($q) && empty($q['skip'])
+        ));
+
+        if ($activeQuestions === []) {
+            return response()->json(['error' => 'No questions selected to import.'], 422);
+        }
+
+        // Enforce that every non-skipped question has a real topic
+        foreach ($activeQuestions as $i => $q) {
+            $t = trim((string) ($q['topic'] ?? ''));
+            if ($t === '' || in_array(mb_strtolower($t), ['general', 'uncategorized', 'uncategorised'], true)) {
+                return response()->json([
+                    'error' => 'Every question must have a valid topic before saving (row #' . ($i + 1) . ' has no topic).',
+                ], 422);
+            }
+        }
+
+        $topicNames = array_values(array_unique(array_merge(
+            $validated['topics'] ?? [],
+            array_map(fn ($q) => trim((string) $q['topic']), $activeQuestions)
+        )));
+
+        $result = $this->persistReviewedQuestions(
+            $course,
+            $user,
+            $validated['level'],
+            $topicNames,
+            $activeQuestions,
+            generatedByAi: false
+        );
+
+        return response()->json([
+            'imported' => $result['saved'],
+            'skipped' => $result['skipped'],
+            'message' => "{$result['saved']} question(s) imported to {$course->name} successfully."
+                . ($result['skipped'] > 0 ? " {$result['skipped']} duplicate(s) were skipped." : ''),
+            'redirect' => route('admin.question-bank-catalog.index', ['course_id' => $course->id]),
+        ]);
+    }
+
+    public function aiGeneratePreview(
+        Request $request,
+        DocumentTextExtractorService $extractor,
+        AiQuestionGenerationService $aiService
+    ): JsonResponse {
+        $request->validate([
+            'course_name' => ['required', 'string', 'max:150'],
+            'level' => ['required', 'string', 'max:50'],
+            'coverage_mode' => ['nullable', 'in:all_topics,single_topic'],
+            'topic' => ['nullable', 'string', 'max:150'],
+            'lecture_content' => ['nullable', 'string', 'max:500000'],
+            'input_file' => ['nullable', 'file', 'mimes:txt,pdf,docx,doc', 'max:10240'],
+            'question_count' => ['required', 'integer', 'min:1', 'max:50'],
+            'question_types' => ['required', 'array', 'min:1'],
+            'question_types.*' => ['required', 'in:mcq,theory,fill_in,true_false,short_answer'],
+        ]);
+
+        $sourceContent = trim((string) ($request->input('lecture_content') ?? ''));
+        if ($request->hasFile('input_file')) {
+            try {
+                $extracted = $extractor->extractText($request->file('input_file'));
+                $sourceContent = $sourceContent !== '' ? ($sourceContent . "\n\n" . $extracted) : $extracted;
+            } catch (\RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
+        }
+
+        if ($sourceContent === '') {
+            return response()->json(['error' => 'Provide lecture notes text or upload a PDF, DOCX, or TXT file.'], 422);
+        }
+
+        $course = $this->findOrCreateCourse($request->input('course_name'), $request->user());
+        $savedTopics = $course->topics()->pluck('name')->all();
+
+        $coverageMode = $request->input('coverage_mode', 'single_topic');
+        $singleTopic = trim((string) ($request->input('topic') ?? ''));
+
+        if ($coverageMode === 'single_topic' && $singleTopic === '') {
+            return response()->json(['error' => 'Please select a topic, or switch to "Cover all course topics".'], 422);
+        }
+        if ($coverageMode === 'all_topics' && $savedTopics === []) {
+            return response()->json(['error' => 'Please extract and save the course topics from the outline first.'], 422);
+        }
+
+        $sourceContent = $aiService->sanitizeLectureContent($sourceContent);
+
+        $generationResult = $aiService->generateQuestionsWithMetadata(
+            $sourceContent,
+            (int) $request->input('question_count'),
+            (array) $request->input('question_types'),
+            'mixed',
+            (int) $request->input('question_count'),
+            $coverageMode === 'single_topic' ? $singleTopic : null,
+            $course->name,
+            null,
+            $coverageMode === 'all_topics' ? $savedTopics : null
+        );
+
+        if (! empty($generationResult['error'])) {
+            return response()->json(['error' => $generationResult['error']], 422);
+        }
+
+        $topicLookup = [];
+        foreach ($savedTopics as $t) {
+            $topicLookup[mb_strtolower(trim($t))] = $t;
+        }
+
+        $previewQuestions = [];
+        foreach ($generationResult['questions'] as $q) {
+            if ($coverageMode === 'single_topic') {
+                $assignedTopic = $singleTopic;
+            } else {
+                $rawT = trim((string) ($q['topic'] ?? ''));
+                $assignedTopic = $rawT !== '' ? ($topicLookup[mb_strtolower($rawT)] ?? null) : null;
+            }
+
+            $previewQuestions[] = [
+                'question_text' => (string) ($q['question_text'] ?? ''),
+                'question_type' => (string) ($q['question_type'] ?? 'mcq'),
+                'options' => $q['options'] ?? [],
+                'correct_answer' => $q['correct_answer'] ?? null,
+                'model_answer' => $q['model_answer'] ?? null,
+                'marking_scheme' => $q['marking_scheme'] ?? null,
+                'difficulty' => $q['difficulty'] ?? 'medium',
+                'suggested_marks' => $q['suggested_marks'] ?? 1,
+                'ai_confidence' => $q['ai_confidence'] ?? 0.8,
+                'topic' => $assignedTopic,
+                'low_confidence' => $assignedTopic === null,
+                'skip' => false,
+            ];
+        }
+
+        $availableTopics = array_values(array_unique(array_merge(
+            $savedTopics,
+            $singleTopic !== '' ? [$singleTopic] : []
+        )));
+
+        return response()->json([
+            'course' => $course->only(['id', 'code', 'name']),
+            'available_topics' => $availableTopics,
+            'questions' => $previewQuestions,
+        ]);
+    }
+
+    public function aiGenerateCommit(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'course_id' => ['required', 'integer', 'exists:courses,id'],
+            'level' => ['required', 'string', 'max:50'],
+            'questions' => ['required', 'array', 'min:1'],
+        ]);
+
+        $course = Course::findOrFail($validated['course_id']);
+        $user = $request->user();
+
+        $activeQuestions = array_values(array_filter(
+            $validated['questions'],
+            fn ($q) => is_array($q) && empty($q['skip'])
+        ));
+
+        if ($activeQuestions === []) {
+            return response()->json(['error' => 'No questions selected to save.'], 422);
+        }
+
+        foreach ($activeQuestions as $i => $q) {
+            $t = trim((string) ($q['topic'] ?? ''));
+            if ($t === '' || in_array(mb_strtolower($t), ['general', 'uncategorized', 'uncategorised'], true)) {
+                return response()->json([
+                    'error' => 'Every question must have a valid topic before saving (row #' . ($i + 1) . ' has no topic).',
+                ], 422);
+            }
+        }
+
+        $topicNames = array_values(array_unique(array_map(
+            fn ($q) => trim((string) $q['topic']),
+            $activeQuestions
+        )));
+
+        $result = $this->persistReviewedQuestions(
+            $course,
+            $user,
+            $validated['level'],
+            $topicNames,
+            $activeQuestions,
+            generatedByAi: true
+        );
+
+        return response()->json([
+            'saved' => $result['saved'],
+            'skipped' => $result['skipped'],
+            'message' => "{$result['saved']} AI question(s) added to {$course->name}."
+                . ($result['skipped'] > 0 ? " {$result['skipped']} duplicate(s) were skipped." : ''),
+            'redirect' => route('admin.question-bank-catalog.index', ['course_id' => $course->id]),
+        ]);
+    }
+
+    private function findOrCreateCourse(string $courseName, User $user): Course
+    {
+        $cleanName = trim($courseName);
+        $existing = Course::whereRaw('LOWER(name) = ?', [mb_strtolower($cleanName)])->first();
+        if ($existing) {
+            return $existing;
+        }
+
+        $prefix = strtoupper(substr(preg_replace('/[^a-zA-Z]/', '', $cleanName) ?: 'CRS', 0, 3));
+        return Course::create([
+            'name' => $cleanName,
+            'code' => $prefix . rand(100, 999),
+            'user_id' => $user->id,
+            'department_id' => $user->department_id,
+        ]);
+    }
+
+    /**
+     * @param  array<int, string>  $topicNames
+     * @return \Illuminate\Support\Collection<int, CourseTopic>
+     */
+    private function syncCourseTopics(Course $course, array $topicNames)
+    {
+        $cleaned = [];
+        $seen = [];
+        foreach ($topicNames as $raw) {
+            $name = preg_replace('/\s+/', ' ', trim((string) $raw)) ?? '';
+            if ($name === '') {
+                continue;
+            }
+            $lower = mb_strtolower($name);
+            if (in_array($lower, ['general', 'uncategorized', 'uncategorised'], true) || isset($seen[$lower])) {
+                continue;
+            }
+            $seen[$lower] = true;
+            $cleaned[] = \Illuminate\Support\Str::limit($name, 150, '');
+        }
+
+        return DB::transaction(function () use ($course, $cleaned) {
+            $existing = $course->topics()->get()->keyBy(fn ($t) => mb_strtolower($t->name));
+            $keepIds = [];
+
+            foreach ($cleaned as $order => $name) {
+                $lower = mb_strtolower($name);
+                if (isset($existing[$lower])) {
+                    $topic = $existing[$lower];
+                    $topic->update(['name' => $name, 'sort_order' => $order]);
+                } else {
+                    $topic = CourseTopic::create([
+                        'course_id' => $course->id,
+                        'name' => $name,
+                        'sort_order' => $order,
+                    ]);
+                }
+                $keepIds[] = $topic->id;
+            }
+
+            if ($keepIds !== []) {
+                $course->topics()->whereNotIn('id', $keepIds)->delete();
+            }
+
+            return $course->topics()->orderBy('sort_order')->orderBy('name')->get(['id', 'course_id', 'name', 'sort_order']);
+        });
+    }
+
+    /**
+     * @param  array<int, string>  $topicNames
+     * @param  array<int, array<string, mixed>>  $questions
+     * @return array{saved: int, skipped: int}
+     */
+    private function persistReviewedQuestions(
+        Course $course,
+        User $user,
+        string $level,
+        array $topicNames,
+        array $questions,
+        bool $generatedByAi
+    ): array {
+        return DB::transaction(function () use ($course, $user, $level, $topicNames, $questions, $generatedByAi) {
+            $topicMap = $course->topics()->get()->keyBy(fn ($t) => mb_strtolower($t->name));
+            $nextOrder = ($course->topics()->max('sort_order') ?? -1) + 1;
+
+            foreach ($topicNames as $name) {
+                $clean = preg_replace('/\s+/', ' ', trim($name)) ?? '';
+                if ($clean === '') {
+                    continue;
+                }
+                $lower = mb_strtolower($clean);
+                if (! isset($topicMap[$lower])) {
+                    $topicMap[$lower] = CourseTopic::create([
+                        'course_id' => $course->id,
+                        'name' => \Illuminate\Support\Str::limit($clean, 150, ''),
+                        'sort_order' => $nextOrder++,
+                    ]);
+                }
+            }
+
+            $saved = 0;
+            $skipped = 0;
+
+            foreach ($questions as $q) {
+                $qText = trim((string) ($q['question_text'] ?? ''));
+                if ($qText === '') {
+                    continue;
+                }
+
+                $exists = QuestionBank::where('course_id', $course->id)
+                    ->where('question_text', $qText)
+                    ->exists();
+                if ($exists) {
+                    $skipped++;
+                    continue;
+                }
+
+                $topicClean = preg_replace('/\s+/', ' ', trim((string) ($q['topic'] ?? ''))) ?? '';
+                $topicModel = $topicMap[mb_strtolower($topicClean)] ?? null;
+                if (! $topicModel && $topicClean !== '') {
+                    $topicModel = CourseTopic::create([
+                        'course_id' => $course->id,
+                        'name' => \Illuminate\Support\Str::limit($topicClean, 150, ''),
+                        'sort_order' => $nextOrder++,
+                    ]);
+                    $topicMap[mb_strtolower($topicClean)] = $topicModel;
+                }
+
+                $qType = (string) ($q['question_type'] ?? 'mcq');
+                if (! in_array($qType, \App\Enums\QuestionType::values(), true)) {
+                    $qType = 'mcq';
+                }
+
+                $correctAns = isset($q['correct_answer']) ? trim((string) $q['correct_answer']) : null;
+                if ($qType === 'mcq' && $correctAns !== null && $correctAns !== '') {
+                    $correctAns = strtoupper(substr($correctAns, 0, 1));
+                }
+
+                $rawDiff = $q['difficulty'] ?? 'medium';
+                $qb = QuestionBank::create([
+                    'course_id' => $course->id,
+                    'level' => $level,
+                    'topic_id' => $topicModel?->id,
+                    'topic' => $topicModel ? $topicModel->name : $topicClean,
+                    'lecturer_id' => $user->id,
+                    'department_id' => $user->department_id,
+                    'question_text' => $qText,
+                    'question_type' => $qType,
+                    'difficulty' => in_array($rawDiff, ['easy', 'medium', 'hard'], true) ? $rawDiff : 'medium',
+                    'correct_answer' => $correctAns !== '' ? $correctAns : null,
+                    'model_answer' => $q['model_answer'] ?? ($qType !== 'mcq' ? $correctAns : null),
+                    'marking_scheme' => $q['marking_scheme'] ?? null,
+                    'suggested_marks' => max(1, (int) ($q['suggested_marks'] ?? 1)),
+                    'generated_by_ai' => $generatedByAi,
+                    'ai_confidence' => $q['ai_confidence'] ?? null,
+                    'is_active' => true,
+                    'created_by' => $user->id,
+                ]);
+
+                if ($qType === 'mcq' && ! empty($q['options']) && is_array($q['options'])) {
+                    foreach ($q['options'] as $opt) {
+                        $optText = trim((string) ($opt['text'] ?? ''));
+                        $optKey = strtoupper(substr((string) ($opt['key'] ?? ''), 0, 1));
+                        if ($optText === '' || ! in_array($optKey, ['A', 'B', 'C', 'D', 'E'], true)) {
+                            continue;
+                        }
+                        \App\Models\QuestionOption::create([
+                            'question_bank_id' => $qb->id,
+                            'option_key' => $optKey,
+                            'option_text' => $optText,
+                            'is_correct' => (bool) ($opt['is_correct'] ?? ($optKey === $correctAns)),
+                        ]);
+                    }
+                }
+
+                $saved++;
+            }
+
+            return ['saved' => $saved, 'skipped' => $skipped];
+        });
+    }
+
+    private function looksLikeCsv(string $text): bool
+    {
+        $firstLine = strtok($text, "\n") ?: '';
+        return str_contains($firstLine, 'question_type') || str_contains(strtolower($firstLine), 'question type');
     }
 }

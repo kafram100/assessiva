@@ -107,13 +107,36 @@ export default function Edit({ question, courses }) {
                                 
                                 <div>
                                     <label className="mb-1 block text-sm font-medium text-theme-strong">Topic</label>
-                                    <input
-                                        type="text"
-                                        value={data.topic}
-                                        onChange={e => setData('topic', e.target.value)}
-                                        className="w-full rounded-lg border border-theme-line bg-ai-navy-900/50 p-2.5 text-sm text-theme-strong focus:border-ai-accent focus:ring-ai-accent"
-                                        placeholder="e.g. Kinematics"
-                                    />
+                                    {(() => {
+                                        const selectedCourse = courses?.find(c => String(c.id) === String(data.course_id));
+                                        const topics = selectedCourse?.topics || [];
+                                        if (topics.length > 0) {
+                                            return (
+                                                <select
+                                                    value={data.topic}
+                                                    onChange={e => setData('topic', e.target.value)}
+                                                    className="w-full rounded-lg border border-theme-line bg-ai-navy-900/50 p-2.5 text-sm text-theme-strong focus:border-ai-accent focus:ring-ai-accent"
+                                                >
+                                                    <option value="">Select Topic...</option>
+                                                    {data.topic && !topics.some(t => t.name === data.topic) && (
+                                                        <option value={data.topic}>{data.topic}</option>
+                                                    )}
+                                                    {topics.map(t => (
+                                                        <option key={t.id} value={t.name}>{t.name}</option>
+                                                    ))}
+                                                </select>
+                                            );
+                                        }
+                                        return (
+                                            <input
+                                                type="text"
+                                                value={data.topic}
+                                                onChange={e => setData('topic', e.target.value)}
+                                                className="w-full rounded-lg border border-theme-line bg-ai-navy-900/50 p-2.5 text-sm text-theme-strong focus:border-ai-accent focus:ring-ai-accent"
+                                                placeholder="e.g. Kinematics"
+                                            />
+                                        );
+                                    })()}
                                     {errors.topic && <p className="mt-1 text-sm text-red-400">{errors.topic}</p>}
                                 </div>
                             </div>

@@ -98,10 +98,14 @@ export default function Index({
     const totalAvailable = freeAvailable + tokensAvailable;
 
     const [practiceForm, setPracticeForm] = useState({
+        course_id: '',
         topic: '',
         question_type: 'all',
         count: totalAvailable > 0 ? Math.min(20, totalAvailable) : 20,
     });
+
+    const [courseTopics, setCourseTopics] = useState([]);
+    const [loadingTopics, setLoadingTopics] = useState(false);
 
     const [isGenerating, setIsGenerating] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -145,9 +149,30 @@ export default function Index({
         );
     };
 
+    const handleCourseSelect = async (courseId) => {
+        setPracticeForm((s) => ({ ...s, course_id: courseId, topic: '' }));
+        setCourseTopics([]);
+        setErrorMessage(null);
+
+        if (!courseId) {
+            return;
+        }
+
+        setLoadingTopics(true);
+        try {
+            const res = await axios.get(route('student.practice.course-topics', courseId));
+            setCourseTopics(res.data?.topics || []);
+        } catch (err) {
+            console.error('Failed to load topics for course:', err);
+            setCourseTopics([]);
+        } finally {
+            setLoadingTopics(false);
+        }
+    };
+
     const startRandomPractice = async () => {
-        if (!practiceForm.topic || !practiceForm.topic.trim()) {
-            setErrorMessage("Please enter a topic before generating practice questions.");
+        if (availableCourses.length > 0 && !practiceForm.course_id) {
+            setErrorMessage("Please select a course before generating practice questions.");
             return;
         }
         setIsGenerating(true);
@@ -268,24 +293,47 @@ export default function Index({
                             </div>
                         )}
 
-                        <div className="flex flex-col sm:flex-row items-end gap-2 sm:gap-3">
-                            <div className="w-full sm:w-2/5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 items-end gap-2 sm:gap-3">
+                            <div className="lg:col-span-4">
                                 <label className="block text-xs font-medium text-theme-dim mb-1">Course</label>
-                                <input
-                                    type="text"
-                                    list="practice-available-courses"
-                                    placeholder="e.g. Introduction to Digital Literacy"
-                                    className="w-full rounded-xl border border-theme-line bg-theme-elevated px-3 py-2 text-sm sm:py-2.5 text-theme-strong focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 placeholder:text-theme-dim"
-                                    value={practiceForm.topic}
-                                    onChange={e => setPracticeForm(s => ({ ...s, topic: e.target.value }))}
-                                />
-                                <datalist id="practice-available-courses">
+                                <select
+                                    className="w-full rounded-xl border border-theme-line bg-theme-elevated px-3 py-2 text-sm sm:py-2.5 text-theme-strong focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                    value={practiceForm.course_id}
+                                    onChange={(e) => handleCourseSelect(e.target.value)}
+                                >
+                                    <option value="">Select a course...</option>
                                     {availableCourses.map((c) => (
-                                        <option key={c} value={c} />
+                                        <option key={c.id} value={c.id}>
+                                            {c.code ? `${c.code} — ${c.name}` : c.name}
+                                        </option>
                                     ))}
-                                </datalist>
+                                </select>
                             </div>
-                            <div className="w-full sm:w-1/4">
+                            <div className="lg:col-span-3">
+                                <label className="block text-xs font-medium text-theme-dim mb-1">Topic</label>
+                                <select
+                                    className="w-full rounded-xl border border-theme-line bg-theme-elevated px-3 py-2 text-sm sm:py-2.5 text-theme-strong focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-50"
+                                    value={practiceForm.topic}
+                                    disabled={!practiceForm.course_id || loadingTopics}
+                                    onChange={(e) => setPracticeForm((s) => ({ ...s, topic: e.target.value }))}
+                                >
+                                    {!practiceForm.course_id ? (
+                                        <option value="">Select a course first...</option>
+                                    ) : loadingTopics ? (
+                                        <option value="">Loading topics...</option>
+                                    ) : (
+                                        <>
+                                            <option value="">All topics in this course</option>
+                                            {courseTopics.map((t) => (
+                                                <option key={t} value={t}>
+                                                    {t}
+                                                </option>
+                                            ))}
+                                        </>
+                                    )}
+                                </select>
+                            </div>
+                            <div className="lg:col-span-2">
                                 <label className="block text-xs font-medium text-theme-dim mb-1">Questions Type</label>
                                 <select
                                     className="w-full rounded-xl border border-theme-line bg-theme-elevated px-3 py-2 text-sm sm:py-2.5 text-theme-strong focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -301,7 +349,7 @@ export default function Index({
                                     <option value="theory_fill_in">Theory & Fill-in</option>
                                 </select>
                             </div>
-                            <div className="w-full sm:w-1/4">
+                            <div className="lg:col-span-1">
                                 <label className="block text-xs font-medium text-theme-dim mb-1">Questions</label>
                                 <select
                                     className="w-full rounded-xl border border-theme-line bg-theme-elevated px-3 py-2 text-sm sm:py-2.5 text-theme-strong focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
@@ -309,7 +357,7 @@ export default function Index({
                                     onChange={e => setPracticeForm(s => ({ ...s, count: parseInt(e.target.value) }))}
                                 >
                                     {totalAvailable > 0 && ![1, 3, 5, 10, 15, 20, 25, 30].includes(totalAvailable) && (
-                                        <option value={totalAvailable}>All remaining ({totalAvailable})</option>
+                                        <option value={totalAvailable}>All ({totalAvailable})</option>
                                     )}
                                     <option value="1">1</option>
                                     <option value="3">3</option>
@@ -321,21 +369,23 @@ export default function Index({
                                     <option value="30">30</option>
                                 </select>
                             </div>
-                            <button
-                                onClick={startRandomPractice}
-                                disabled={isGenerating}
-                                className="w-full sm:w-auto rounded-xl bg-indigo-600 px-6 py-2 sm:py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 hover:scale-[1.02] active:scale-95 whitespace-nowrap flex items-center justify-center min-w-[140px]"
-                            >
-                                {isGenerating ? (
-                                    <div className="flex items-center gap-2">
-                                        <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
-                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                        </svg>
-                                        <span>Generating...</span>
-                                    </div>
-                                ) : 'Quick Practice'}
-                            </button>
+                            <div className="lg:col-span-2">
+                                <button
+                                    onClick={startRandomPractice}
+                                    disabled={isGenerating || (availableCourses.length > 0 && !practiceForm.course_id)}
+                                    className="w-full rounded-xl bg-indigo-600 px-4 py-2 sm:py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-600/20 transition hover:bg-indigo-700 hover:scale-[1.02] active:scale-95 whitespace-nowrap flex items-center justify-center disabled:opacity-50 disabled:pointer-events-none"
+                                >
+                                    {isGenerating ? (
+                                        <div className="flex items-center gap-2">
+                                            <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
+                                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                            </svg>
+                                            <span>Generating...</span>
+                                        </div>
+                                    ) : 'Quick Practice'}
+                                </button>
+                            </div>
                         </div>
 
                         {/* Inline Quiz Player / Result */}

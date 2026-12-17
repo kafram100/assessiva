@@ -106,6 +106,11 @@ class QuestionBank extends Model
         return $this->belongsTo(Course::class);
     }
 
+    public function courseTopic(): BelongsTo
+    {
+        return $this->belongsTo(CourseTopic::class, 'topic_id');
+    }
+
     /**
      * @return HasMany<Question, $this>
      */

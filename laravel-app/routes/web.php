@@ -57,6 +57,7 @@ Route::middleware(['auth', 'throttle:60,1'])->prefix('student')->name('student.'
     Route::post('/settings/avatar', [StudentController::class, 'updateAvatar'])->name('settings.avatar');
     Route::delete('/settings/avatar', [StudentController::class, 'removeAvatar'])->name('settings.avatar.remove');
     
+    Route::get('/practice/courses/{course}/topics', [StudentPracticeController::class, 'courseTopics'])->name('practice.course-topics');
     Route::post('/practice/generate', [StudentPracticeController::class, 'generate'])->middleware('throttle:10,1')->name('practice.generate');
     Route::get('/practice/{session}/take', [StudentPracticeController::class, 'take'])->name('practice.take');
     Route::post('/practice/{session}/submit', [StudentPracticeController::class, 'submit'])->middleware('throttle:5,1')->name('practice.submit');
@@ -145,11 +146,22 @@ Route::middleware(['auth', 'approved_staff', 'role:super_admin'])->prefix('admin
 
 Route::middleware(['auth', 'approved_staff', 'admin', 'admin_permission:manage_questions'])->prefix('admin')->name('admin.')->group(function () {
     Route::get('/question-bank-catalog', [QuestionBankCatalogController::class, 'index'])->name('question-bank-catalog.index');
+    Route::post('/question-bank-catalog/bulk-delete', [QuestionBankCatalogController::class, 'bulkDestroy'])->name('question-bank-catalog.bulk-delete');
+
+    Route::get('/question-bank-catalog/courses/{course}/topics', [QuestionBankCatalogController::class, 'courseTopics'])->name('question-bank-catalog.course-topics');
+    Route::post('/question-bank-catalog/courses/extract-topics', [QuestionBankCatalogController::class, 'extractCourseTopics'])->middleware('throttle:20,1')->name('question-bank-catalog.extract-topics');
+    Route::post('/question-bank-catalog/courses/{course}/save-topics', [QuestionBankCatalogController::class, 'saveCourseTopics'])->name('question-bank-catalog.save-topics');
+
     Route::get('/question-bank-catalog/import', [QuestionBankCatalogController::class, 'importForm'])->name('question-bank-catalog.import');
     Route::post('/question-bank-catalog/import', [QuestionBankCatalogController::class, 'importStore'])->name('question-bank-catalog.import.store');
+    Route::post('/question-bank-catalog/import/preview', [QuestionBankCatalogController::class, 'importPreview'])->middleware('throttle:20,1')->name('question-bank-catalog.import.preview');
+    Route::post('/question-bank-catalog/import/commit', [QuestionBankCatalogController::class, 'importCommit'])->name('question-bank-catalog.import.commit');
     Route::get('/question-bank-catalog/import/template', [QuestionBankCatalogController::class, 'downloadTemplate'])->name('question-bank-catalog.import.template');
+
     Route::get('/question-bank-catalog/ai-generate', [QuestionBankCatalogController::class, 'aiGenerateForm'])->name('question-bank-catalog.ai-generate');
     Route::post('/question-bank-catalog/ai-generate', [QuestionBankCatalogController::class, 'aiGenerateStore'])->middleware('throttle:10,1')->name('question-bank-catalog.ai-generate.store');
+    Route::post('/question-bank-catalog/ai-generate/preview', [QuestionBankCatalogController::class, 'aiGeneratePreview'])->middleware('throttle:10,1')->name('question-bank-catalog.ai-generate.preview');
+    Route::post('/question-bank-catalog/ai-generate/commit', [QuestionBankCatalogController::class, 'aiGenerateCommit'])->name('question-bank-catalog.ai-generate.commit');
     
     Route::get('/question-bank-catalog/{question}/edit', [QuestionBankCatalogController::class, 'edit'])->name('question-bank-catalog.edit');
     Route::put('/question-bank-catalog/{question}', [QuestionBankCatalogController::class, 'update'])->name('question-bank-catalog.update');

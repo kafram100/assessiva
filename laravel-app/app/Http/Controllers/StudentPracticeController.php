@@ -104,11 +104,71 @@ class StudentPracticeController extends Controller
     }
 
     /**
+     * Return distinct active topics for a given course (no question counts attached).
+     */
+    public function courseTopics(Course $course)
+    {
+        $activeTopicRows = QuestionBank::query()
+            ->where('course_id', $course->id)
+            ->where('is_active', true)
+            ->whereNotNull('topic')
+            ->whereRaw("TRIM(topic) <> ''")
+            ->select('topic')
+            ->distinct()
+            ->get()
+            ->pluck('topic')
+            ->map(fn ($t) => preg_replace('/\s+/', ' ', trim((string) $t)) ?? '')
+            ->filter(fn ($t) => $t !== '' && !in_array(mb_strtolower($t), ['general', 'uncategorized', 'uncategorised'], true));
+
+        $activeByLower = [];
+        foreach ($activeTopicRows as $t) {
+            $lower = mb_strtolower($t);
+            if (!isset($activeByLower[$lower])) {
+                $activeByLower[$lower] = $t;
+            }
+        }
+
+        // Order saved course_topics first, then any remaining active topics alphabetically
+        $ordered = [];
+        $seen = [];
+        $savedTopics = $course->topics()->orderBy('sort_order')->orderBy('name')->pluck('name');
+        foreach ($savedTopics as $saved) {
+            $lower = mb_strtolower(trim((string) $saved));
+            if (isset($activeByLower[$lower]) && !isset($seen[$lower])) {
+                $ordered[] = $activeByLower[$lower];
+                $seen[$lower] = true;
+            }
+        }
+
+        $remaining = [];
+        foreach ($activeByLower as $lower => $orig) {
+            if (!isset($seen[$lower])) {
+                $remaining[] = $orig;
+            }
+        }
+        natcasesort($remaining);
+
+        return response()->json([
+            'course' => $course->only(['id', 'code', 'name']),
+            'topics' => array_values(array_merge($ordered, $remaining)),
+        ]);
+    }
+
+    /**
      * Scope question queries by matched topic or course IDs.
      */
-    private function applyTopicOrCourseFilter($query, ?string $topic, array $courseIds = [])
+    private function applyTopicOrCourseFilter($query, ?string $topic, array $courseIds = [], bool $strictCourseAndTopic = false)
     {
         if (empty($topic) && empty($courseIds)) {
+            return $query;
+        }
+
+        if ($strictCourseAndTopic && !empty($courseIds)) {
+            $query->whereIn('question_bank.course_id', $courseIds);
+            if (!empty($topic)) {
+                $normalized = mb_strtolower(preg_replace('/\s+/', ' ', trim($topic)) ?? '');
+                $query->whereRaw('LOWER(TRIM(question_bank.topic)) = ?', [$normalized]);
+            }
             return $query;
         }
 
@@ -136,6 +196,7 @@ class StudentPracticeController extends Controller
     {
         $request->validate([
             'count' => ['nullable', 'integer', 'min:1', 'max:30'],
+            'course_id' => ['nullable', 'integer', 'exists:courses,id'],
             'topic' => ['nullable', 'string', 'max:255'],
             'question_type' => ['nullable', 'string'],
         ]);
@@ -192,11 +253,28 @@ class StudentPracticeController extends Controller
             $freeQuestionsUsed = min($actualCount, $freeAvailable);
             $paidQuestionsCount = 0;
         } else {
-            // Resolve the user's input to the actual course name or topic stored in the DB.
-            // This handles matching by Course Name/Code OR by Topic name (with fuzzy OR-matching).
+            // Resolve course & topic strictly when course_id is chosen from dropdown,
+            // or fall back to legacy free-text search when course_id is omitted.
             $resolvedTopic = null;
             $matchedCourseIds = [];
-            if ($request->filled('topic')) {
+            $strictCourseAndTopic = false;
+            $filterTopic = null;
+
+            if ($request->filled('course_id')) {
+                $selectedCourse = Course::find((int) $request->input('course_id'));
+                if ($selectedCourse) {
+                    $matchedCourseIds = [$selectedCourse->id];
+                    $strictCourseAndTopic = true;
+                    $rawTopic = trim((string) ($request->input('topic') ?? ''));
+                    if ($rawTopic !== '' && $rawTopic !== '__all__') {
+                        $filterTopic = $rawTopic;
+                        $resolvedTopic = $rawTopic;
+                    } else {
+                        $filterTopic = null;
+                        $resolvedTopic = $selectedCourse->name;
+                    }
+                }
+            } elseif ($request->filled('topic')) {
                 $userTopic = trim((string) $request->input('topic'));
 
                 // 1. Check if userTopic matches a Course (name or code)
@@ -226,6 +304,7 @@ class StudentPracticeController extends Controller
                 if (!$resolvedTopic) {
                     $resolvedTopic = $userTopic;
                 }
+                $filterTopic = $resolvedTopic;
             }
 
         $questionTypeParam = $request->input('question_type', 'all');
@@ -282,8 +361,8 @@ class StudentPracticeController extends Controller
             $unseenQuery = QuestionBank::query()
                 ->where('is_active', true)
                 ->whereIn('question_type', $groupTypes);
-            if ($resolvedTopic || !empty($matchedCourseIds)) {
-                $this->applyTopicOrCourseFilter($unseenQuery, $resolvedTopic, $matchedCourseIds);
+            if ($filterTopic || !empty($matchedCourseIds)) {
+                $this->applyTopicOrCourseFilter($unseenQuery, $filterTopic, $matchedCourseIds, $strictCourseAndTopic);
             }
             if (!empty($seenQuestionIds)) {
                 $unseenQuery->whereNotIn('id', $seenQuestionIds);
@@ -305,8 +384,8 @@ class StudentPracticeController extends Controller
                     })
                     ->orderBy('usq.seen_count', 'asc')
                     ->orderBy('usq.last_seen_at', 'asc');
-                if ($resolvedTopic || !empty($matchedCourseIds)) {
-                    $this->applyTopicOrCourseFilter($seenQuery, $resolvedTopic, $matchedCourseIds);
+                if ($filterTopic || !empty($matchedCourseIds)) {
+                    $this->applyTopicOrCourseFilter($seenQuery, $filterTopic, $matchedCourseIds, $strictCourseAndTopic);
                 }
                 $seen = $seenQuery->limit($neededForGroup)->get(['question_bank.id as id']);
                 $groupCollected = $groupCollected->concat($seen);
@@ -314,11 +393,11 @@ class StudentPracticeController extends Controller
             }
 
             // 1c: If on a specific course/topic and still needed, cycle from the SAME course/topic only!
-            if ($neededForGroup > 0 && ($resolvedTopic || !empty($matchedCourseIds))) {
+            if ($neededForGroup > 0 && ($filterTopic || !empty($matchedCourseIds))) {
                 $sameTopicCycle = QuestionBank::query()
                     ->where('is_active', true)
                     ->whereIn('question_type', $groupTypes);
-                $this->applyTopicOrCourseFilter($sameTopicCycle, $resolvedTopic, $matchedCourseIds);
+                $this->applyTopicOrCourseFilter($sameTopicCycle, $filterTopic, $matchedCourseIds, $strictCourseAndTopic);
                 $sameTopicCycle = $sameTopicCycle->inRandomOrder()->get(['id']);
                 if ($sameTopicCycle->isNotEmpty()) {
                     while ($neededForGroup > 0) {
@@ -429,8 +508,8 @@ class StudentPracticeController extends Controller
             $poolQuery = QuestionBank::query()
                 ->where('is_active', true)
                 ->whereIn('question_type', $types);
-            if ($resolvedTopic || !empty($matchedCourseIds)) {
-                $this->applyTopicOrCourseFilter($poolQuery, $resolvedTopic, $matchedCourseIds);
+            if ($filterTopic || !empty($matchedCourseIds)) {
+                $this->applyTopicOrCourseFilter($poolQuery, $filterTopic, $matchedCourseIds, $strictCourseAndTopic);
             }
             $pool = $poolQuery->whereNotIn('id', $questions->pluck('id')->filter())
                 ->inRandomOrder()
@@ -445,8 +524,8 @@ class StudentPracticeController extends Controller
             $cyclePoolQuery = QuestionBank::query()
                 ->where('is_active', true)
                 ->whereIn('question_type', $types);
-            if ($resolvedTopic || !empty($matchedCourseIds)) {
-                $this->applyTopicOrCourseFilter($cyclePoolQuery, $resolvedTopic, $matchedCourseIds);
+            if ($filterTopic || !empty($matchedCourseIds)) {
+                $this->applyTopicOrCourseFilter($cyclePoolQuery, $filterTopic, $matchedCourseIds, $strictCourseAndTopic);
             }
             $cyclePool = $cyclePoolQuery->inRandomOrder()->get(['id']);
             if ($cyclePool->isNotEmpty()) {

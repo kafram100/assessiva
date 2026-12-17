@@ -69,18 +69,9 @@ class PracticeQuizController extends Controller
             'levels' => $this->distinctExamField('target_level'),
             'topics' => $this->distinctExamField('practice_topic'),
             'availableCourses' => Course::query()
-                ->pluck('name')
-                ->merge(
-                    QuestionBank::query()
-                        ->where('is_active', true)
-                        ->whereNotNull('topic')
-                        ->where('topic', '!=', '')
-                        ->pluck('topic')
-                )
-                ->filter(fn ($v) => !empty(trim((string)$v)))
-                ->unique()
-                ->sort()
-                ->values(),
+                ->whereHas('questionBanks', fn ($q) => $q->where('is_active', true))
+                ->orderBy('name')
+                ->get(['id', 'code', 'name']),
             'difficulties' => $this->distinctExamField('difficulty_level'),
         ]);
     }

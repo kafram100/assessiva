@@ -41,6 +41,52 @@ function getCourseLabel(question) {
 function CatalogBody({ questions, topicOptions, filters, scope, courses }) {
     const searchRef = useRef(null);
     const [editingQuestion, setEditingQuestion] = useState(null);
+    const [selectedIds, setSelectedIds] = useState([]);
+    const [bulkDeleting, setBulkDeleting] = useState(false);
+
+    const pageIds = useMemo(
+        () => (questions?.data ?? []).map((q) => q.id),
+        [questions],
+    );
+
+    const allPageSelected =
+        pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id));
+
+    const toggleSelectAllOnPage = () => {
+        if (allPageSelected) {
+            setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+        } else {
+            setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+        }
+    };
+
+    const toggleSelectOne = (id) => {
+        setSelectedIds((prev) =>
+            prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+        );
+    };
+
+    const handleBulkDelete = () => {
+        if (selectedIds.length === 0) return;
+        if (
+            !confirm(
+                `Are you sure you want to permanently delete ${selectedIds.length} selected question(s)? This cannot be undone.`,
+            )
+        ) {
+            return;
+        }
+        setBulkDeleting(true);
+        router.post(
+            route('admin.question-bank-catalog.bulk-delete'),
+            { ids: selectedIds },
+            {
+                preserveScroll: true,
+                onSuccess: () => setSelectedIds([]),
+                onFinish: () => setBulkDeleting(false),
+            },
+        );
+    };
+
     const grouped = useMemo(() => {
         const rows = questions?.data ?? [];
         const out = [];
@@ -216,6 +262,32 @@ function CatalogBody({ questions, topicOptions, filters, scope, courses }) {
                         </div>
                     </div>
 
+                    {selectedIds.length > 0 && (
+                        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm">
+                            <span className="font-semibold text-theme-strong">
+                                {selectedIds.length} question(s) selected
+                            </span>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedIds([])}
+                                    className="btn-ai-secondary !py-1.5 !px-3 !text-xs"
+                                    disabled={bulkDeleting}
+                                >
+                                    Clear selection
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleBulkDelete}
+                                    disabled={bulkDeleting}
+                                    className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                                >
+                                    {bulkDeleting ? 'Deleting…' : `Delete Selected (${selectedIds.length})`}
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
                     {grouped.length === 0 && (
                         <div className="ai-panel py-12 text-center text-ai-soft">
                             {(!filters?.search && !filters?.course_id) 
@@ -228,9 +300,19 @@ function CatalogBody({ questions, topicOptions, filters, scope, courses }) {
                         {grouped.map((block) => (
                             <section key={block.label} className="space-y-3">
                                 <div className="flex items-baseline justify-between gap-3 border-b border-theme-line pb-2">
-                                    <h3 className="font-display text-lg font-semibold text-theme-strong">
-                                        {block.label}
-                                    </h3>
+                                    <div className="flex items-center gap-3">
+                                        <label className="inline-flex items-center gap-2 text-xs text-ai-soft md:hidden">
+                                            <input
+                                                type="checkbox"
+                                                checked={allPageSelected}
+                                                onChange={toggleSelectAllOnPage}
+                                            />
+                                            Select all
+                                        </label>
+                                        <h3 className="font-display text-lg font-semibold text-theme-strong">
+                                            {block.label}
+                                        </h3>
+                                    </div>
                                     <span className="text-xs text-ai-soft">
                                         {block.items.length} on this page
                                     </span>
@@ -240,9 +322,19 @@ function CatalogBody({ questions, topicOptions, filters, scope, courses }) {
                                     {block.items.map((q) => (
                                         <div key={q.id} className="rounded-xl border border-theme-line bg-theme-glass p-4 space-y-3 shadow-sm">
                                             {/* Question */}
-                                            <div>
-                                                <span className="text-[10px] font-semibold uppercase tracking-wide text-ai-muted">Question {q.question_number}</span>
-                                                <p className="mt-1 text-sm text-theme-strong leading-relaxed">{q.question_text}</p>
+                                            <div className="flex items-start gap-2.5">
+                                                <input
+                                                    type="checkbox"
+                                                    className="mt-1"
+                                                    checked={selectedIds.includes(q.id)}
+                                                    onChange={() => toggleSelectOne(q.id)}
+                                                />
+                                                <div className="flex-1">
+                                                    <span className="text-[10px] font-semibold uppercase tracking-wide text-ai-muted">
+                                                        Question {q.question_number}{q.topic ? ` · ${q.topic}` : ''}
+                                                    </span>
+                                                    <p className="mt-1 text-sm text-theme-strong leading-relaxed">{q.question_text}</p>
+                                                </div>
                                             </div>
 
                                             {/* Answer */}
@@ -309,6 +401,14 @@ function CatalogBody({ questions, topicOptions, filters, scope, courses }) {
                                     <table className="ai-table">
                                         <thead>
                                             <tr>
+                                                <th className="ai-th w-10">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={allPageSelected}
+                                                        onChange={toggleSelectAllOnPage}
+                                                        title="Select all on this page"
+                                                    />
+                                                </th>
                                                 <th className="ai-th">Question</th>
                                                 <th className="ai-th">Answer</th>
                                                 <th className="ai-th whitespace-nowrap">Type</th>
@@ -320,8 +420,18 @@ function CatalogBody({ questions, topicOptions, filters, scope, courses }) {
                                         <tbody>
                                             {block.items.map((q) => (
                                                 <tr key={q.id} className="ai-tr">
+                                                    <td className="ai-td align-top">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={selectedIds.includes(q.id)}
+                                                            onChange={() => toggleSelectOne(q.id)}
+                                                        />
+                                                    </td>
                                                     <td className="ai-td max-w-md align-top text-theme-strong">
-                                                        <span className="text-[11px] text-ai-soft font-semibold">Question {q.question_number}</span><br />
+                                                        <span className="text-[11px] text-ai-soft font-semibold">
+                                                            Question {q.question_number}
+                                                            {q.topic ? ` · ${q.topic}` : ''}
+                                                        </span><br />
                                                         {q.question_text?.slice(0, 220)}
                                                         {(q.question_text?.length || 0) > 220 ? '…' : ''}
                                                     </td>

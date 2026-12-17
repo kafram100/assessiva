@@ -17,6 +17,7 @@ class Course extends Model
         'code',
         'name',
         'description',
+        'outline_text',
     ];
 
     public function owner(): BelongsTo
@@ -42,5 +43,10 @@ class Course extends Model
     public function questionBanks(): HasMany
     {
         return $this->hasMany(QuestionBank::class, 'course_id');
+    }
+
+    public function topics(): HasMany
+    {
+        return $this->hasMany(CourseTopic::class)->orderBy('sort_order')->orderBy('name');
     }
 }
