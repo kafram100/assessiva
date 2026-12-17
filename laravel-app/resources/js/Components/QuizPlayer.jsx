@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import Modal from '@/Components/Modal';
 import SecondaryButton from '@/Components/SecondaryButton';
 import PrimaryButton from '@/Components/PrimaryButton';
+import { sanitizeHtml } from '@/Utils/sanitizeHtml';
 
 export default function QuizPlayer({ practiceSession, questions, onSubmit, processing }) {
     const [data, setData] = useState({ responses: {} });
@@ -53,7 +54,7 @@ export default function QuizPlayer({ practiceSession, questions, onSubmit, proce
                     </div>
                     <div
                         className="prose prose-sm prose-invert mb-6 sm:mb-8 max-w-none text-theme-strong"
-                        dangerouslySetInnerHTML={{ __html: question.question_text }}
+                        dangerouslySetInnerHTML={{ __html: sanitizeHtml(question.question_text) }}
                     />
 
                     {question.q_type === 'mcq' && (

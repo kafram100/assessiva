@@ -581,10 +581,22 @@ class StudentPracticeController extends Controller
                 &$session,
                 &$formattedQuestions
             ) {
-                // Deduct free questions first, then tokens (ensuring values never drop below 0)
-                $user->free_questions_remaining = max(0, (int) $user->free_questions_remaining - $freeQuestionsUsed);
-                $user->tokens = max(0, (int) $user->tokens - $paidQuestionsCount);
-                $user->save();
+                // Lock user row to prevent concurrent double-spending of free questions / tokens
+                $lockedUser = \App\Models\User::where('id', $user->id)->lockForUpdate()->firstOrFail();
+                $lockedFree = max(0, (int) $lockedUser->free_questions_remaining);
+                $lockedTokens = max(0, (int) $lockedUser->tokens);
+
+                $neededTotal = $freeQuestionsUsed + $paidQuestionsCount;
+                if (($lockedFree + $lockedTokens) < $neededTotal) {
+                    throw new \RuntimeException('Insufficient token balance.');
+                }
+
+                $actualFreeUsed = min($neededTotal, $lockedFree);
+                $actualPaidUsed = max(0, $neededTotal - $actualFreeUsed);
+
+                $lockedUser->free_questions_remaining = max(0, $lockedFree - $actualFreeUsed);
+                $lockedUser->tokens = max(0, $lockedTokens - $actualPaidUsed);
+                $lockedUser->save();
 
                 $optionsOrder = $this->buildOptionsOrder($fetchedQuestionsAll);
 

@@ -1,5 +1,6 @@
 import PracticeHubLayout from '@/Layouts/PracticeHubLayout';
 import { Head, Link } from '@inertiajs/react';
+import { sanitizeHtml } from '@/Utils/sanitizeHtml';
 
 export default function Result({ practiceSession, questions }) {
     const { score, responses, ai_feedback } = practiceSession;
@@ -83,7 +84,7 @@ export default function Result({ practiceSession, questions }) {
                                 </div>
                                 <div
                                     className="prose prose-sm prose-invert mb-6 max-w-none text-theme-strong"
-                                    dangerouslySetInnerHTML={{ __html: q.question_text }}
+                                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.question_text) }}
                                 />
                                 
                                 <div className="grid gap-4 sm:grid-cols-2">

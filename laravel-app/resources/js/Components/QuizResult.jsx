@@ -1,4 +1,5 @@
 import React from 'react';
+import { sanitizeHtml } from '@/Utils/sanitizeHtml';
 
 export default function QuizResult({ practiceSession, questions, onReset }) {
     const { score, responses, ai_feedback } = practiceSession;
@@ -79,7 +80,7 @@ export default function QuizResult({ practiceSession, questions, onReset }) {
                             </div>
                             <div
                                 className="prose prose-sm prose-invert mb-6 max-w-none text-theme-strong"
-                                dangerouslySetInnerHTML={{ __html: q.question_text }}
+                                dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.question_text) }}
                             />
                             
                             <div className="grid gap-4 sm:grid-cols-2">

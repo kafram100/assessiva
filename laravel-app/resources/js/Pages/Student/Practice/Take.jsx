@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Modal from '@/Components/Modal';
 import SecondaryButton from '@/Components/SecondaryButton';
 import PrimaryButton from '@/Components/PrimaryButton';
+import { sanitizeHtml } from '@/Utils/sanitizeHtml';
 
 export default function Take({ practiceSession, questions }) {
     const { data, setData, post, processing } = useForm({
@@ -57,7 +58,7 @@ export default function Take({ practiceSession, questions }) {
                         </div>
                         <div
                             className="prose prose-sm prose-invert mb-8 max-w-none text-theme-strong"
-                            dangerouslySetInnerHTML={{ __html: question.question_text }}
+                            dangerouslySetInnerHTML={{ __html: sanitizeHtml(question.question_text) }}
                         />
 
                         {question.q_type === 'mcq' && (

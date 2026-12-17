@@ -500,7 +500,7 @@ class AdminController extends Controller
     {
         \Log::info('deleteStudents called', [
             'method'  => $request->method(),
-            'all'     => $request->all(),
+            'ids'     => $request->input('ids'),
             'user_id' => auth()->id(),
         ]);
 
@@ -512,7 +512,7 @@ class AdminController extends Controller
         }
 
         if (empty($ids) || !is_array($ids)) {
-            \Log::warning('deleteStudents: no valid ids', ['raw' => $request->all()]);
+            \Log::warning('deleteStudents: no valid ids', ['ids' => $request->input('ids')]);
             return redirect()->back()->with('error', 'No users selected for deletion.');
         }
 

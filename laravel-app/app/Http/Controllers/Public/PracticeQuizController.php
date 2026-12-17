@@ -130,23 +130,35 @@ class PracticeQuizController extends Controller
             ])->withInput();
         }
 
-        // Deduct tokens
-        $remainingCost = $cost;
-        if ($user->free_questions_remaining >= $remainingCost) {
-            $user->decrement('free_questions_remaining', $remainingCost);
-        } else {
-            $remainingCost -= $user->free_questions_remaining;
-            $user->free_questions_remaining = 0;
-            $user->decrement('tokens', $remainingCost);
-            $user->save();
-        }
+        $attempt = DB::transaction(function () use ($user, $quiz, $cost) {
+            $lockedUser = \App\Models\User::where('id', $user->id)->lockForUpdate()->firstOrFail();
+            $lockedFree = max(0, (int) $lockedUser->free_questions_remaining);
+            $lockedTokens = max(0, (int) $lockedUser->tokens);
 
-        $attempt = PracticeQuizAttempt::query()->create([
-            'quiz_id' => $quiz->id,
-            'student_name' => $user->name,
-            'student_email' => $user->email,
-            'started_at' => now(),
-        ]);
+            if (($lockedFree + $lockedTokens) < $cost) {
+                return null;
+            }
+
+            $freeUsed = min($cost, $lockedFree);
+            $tokenUsed = max(0, $cost - $freeUsed);
+
+            $lockedUser->free_questions_remaining = max(0, $lockedFree - $freeUsed);
+            $lockedUser->tokens = max(0, $lockedTokens - $tokenUsed);
+            $lockedUser->save();
+
+            return PracticeQuizAttempt::query()->create([
+                'quiz_id' => $quiz->id,
+                'student_name' => $lockedUser->name,
+                'student_email' => $lockedUser->email,
+                'started_at' => now(),
+            ]);
+        });
+
+        if (! $attempt) {
+            return back()->withErrors([
+                'quiz' => "You need {$cost} tokens to start this quiz. Please Top Up.",
+            ])->withInput();
+        }
 
         session([$this->sessionKey($quiz) => $attempt->id]);
 
